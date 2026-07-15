@@ -5,81 +5,63 @@ import com.notification.sender.model.DeliveryLog;
 import com.notification.sender.model.DeliveryStatus;
 import com.notification.sender.repository.DeliveryLogRepository;
 import com.notification.sender.service.NotificationSenderService;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 
-@Service
+/**
+ * Consumes notification events published by the scheduler service.
+ * <p>
+ * Retries are handled by the container's {@link org.springframework.kafka.listener.DefaultErrorHandler}
+ * (see {@link KafkaConsumerConfig}), not inside this listener — exceptions
+ * simply propagate and the container drives exponential backoff and,
+ * eventually, dead-letter publication. This keeps the listener thread from
+ * blocking on {@code Thread.sleep} across retries.
+ */
+@Component
 public class NotificationConsumer {
 
-    @Autowired
-    private DeliveryLogRepository repo;
+    private static final Logger log = LoggerFactory.getLogger(NotificationConsumer.class);
 
-    @Autowired
-    private NotificationSenderService notificationSenderService;
+    private final DeliveryLogRepository deliveryLogRepository;
+    private final NotificationSenderService notificationSenderService;
 
-    /**
-     * KafkaListener automatically runs in background threads.
-     *
-     * groupId ensures:
-     * - One message is processed by ONE instance
-     * - If we scale this service, each instance gets different messages
-     */
-
-    @KafkaListener(
-            topics = "notifications.send"
-    )
-    public void consume(NotificationMessage message){
-        DeliveryLog log = new DeliveryLog();
-
-        log.setNotificationId(message.getId());
-        log.setRecipient(message.getRecipient());
-        log.setChannel(message.getChannel());
-        log.setMessage(message.getMessage());
-        log.setSentAt(null);
-        log.setAttempts(0);
-        log.setStatus(DeliveryStatus.RETRYING);
-
-        repo.save(log);
-
-        processWithRetry(log);
+    public NotificationConsumer(DeliveryLogRepository deliveryLogRepository,
+                                 NotificationSenderService notificationSenderService) {
+        this.deliveryLogRepository = deliveryLogRepository;
+        this.notificationSenderService = notificationSenderService;
     }
 
-    public void processWithRetry(DeliveryLog log){
-        int attempt=log.getAttempts()+1;
-        log.setAttempts(attempt);
+    @KafkaListener(topics = "notifications.send")
+    public void consume(NotificationMessage message) {
+        DeliveryLog deliveryLog = deliveryLogRepository.findByNotificationId(message.getId())
+                .orElseGet(() -> newDeliveryLog(message));
 
-        try{
-            System.out.println("Attempt " + attempt + " sending to " + log.getRecipient());
+        deliveryLog.setAttempts(deliveryLog.getAttempts() + 1);
+        deliveryLog.setStatus(DeliveryStatus.RETRYING);
+        deliveryLogRepository.save(deliveryLog);
 
-            // simulate sending logic
-            Thread.sleep(500);
+        log.info("Attempt {} for notification id={}", deliveryLog.getAttempts(), message.getId());
 
-            // success
-            log.setStatus(DeliveryStatus.SENT);
-            log.setSentAt(Instant.now());
-            repo.save(log);
-        } catch (Exception e) {
-            if(attempt>=5){
-                log.setStatus(DeliveryStatus.FAILED);
-                log.setErrorMessage(e.getMessage());
-                repo.save(log);
-                return;
-            }
+        // Any exception here propagates to the container's error handler,
+        // which retries with backoff and eventually routes to the DLT.
+        notificationSenderService.send(message);
 
-            // exponential backoff
-            long delay=5000L * (long)Math.pow(2,attempt-1);
-
-            try {
-                Thread.sleep(delay);
-            }catch (Exception ignored){
-            }
-
-            repo.save(log);
-            processWithRetry(log);
-        }
+        deliveryLog.setStatus(DeliveryStatus.SENT);
+        deliveryLog.setSentAt(Instant.now());
+        deliveryLogRepository.save(deliveryLog);
     }
 
+    private DeliveryLog newDeliveryLog(NotificationMessage message) {
+        DeliveryLog deliveryLog = new DeliveryLog();
+        deliveryLog.setNotificationId(message.getId());
+        deliveryLog.setRecipient(message.getRecipient());
+        deliveryLog.setChannel(message.getChannel());
+        deliveryLog.setMessage(message.getMessage());
+        deliveryLog.setAttempts(0);
+        return deliveryLog;
+    }
 }

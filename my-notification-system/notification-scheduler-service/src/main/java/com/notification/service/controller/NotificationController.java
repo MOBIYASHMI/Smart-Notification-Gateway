@@ -1,58 +1,77 @@
 package com.notification.service.controller;
 
+import com.notification.service.dto.ApiResponse;
+import com.notification.service.dto.NotificationListResponse;
+import com.notification.service.dto.NotificationRequest;
+import com.notification.service.dto.NotificationResponse;
 import com.notification.service.model.Notification;
 import com.notification.service.service.NotificationService;
-import org.springframework.beans.factory.annotation.Autowired;
+import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api")
 public class NotificationController {
 
-    @Autowired
-    private NotificationService notificationService;
+    private static final Logger log = LoggerFactory.getLogger(NotificationController.class);
 
-    // POST /notify - schedule a new notification
+    private final NotificationService notificationService;
+
+    public NotificationController(NotificationService notificationService) {
+        this.notificationService = notificationService;
+    }
+
+    // POST /api/notify - schedule a new notification
     @PostMapping("/notify")
-    public ResponseEntity<Map<String,Object>> createNotification(@RequestBody Notification notification){
-        Notification savedNotification=notificationService.scheduleNotification(notification);
-        Map<String,Object> response=new HashMap<>();
-        response.put("message","Notification scheduled successfully!");
-        response.put("data",savedNotification);
-        return ResponseEntity.ok(response);
+    public ResponseEntity<ApiResponse<NotificationResponse>> createNotification(
+            @Valid @RequestBody NotificationRequest request) {
+        Notification saved = notificationService.scheduleNotification(toEntity(request));
+        log.info("Scheduled notification id={} for recipient={}", saved.getId(), saved.getRecipient());
+        return ResponseEntity.ok(ApiResponse.of("Notification scheduled successfully", NotificationResponse.from(saved)));
     }
 
-    // GET /pending - fetch unsent notifications which has crossed due time
-    @GetMapping("/due")
-    public ResponseEntity<Map<String,Object>> getDueNotifications(){
-        List<Notification> dueList=notificationService.getDueNotifications();
-        Map<String,Object> response=new HashMap<>();
-        response.put("count",dueList.size());
-        response.put("status","DUE_TO_SEND");
-        response.put("notifications",dueList);
-        return ResponseEntity.ok(response);
-    }
-
-    // GET /pending - fetch all PENDING notifications
-    @GetMapping("/pending")
-    public ResponseEntity<Map<String,Object>> getPendingNotifications(){
-        List<Notification> pendingList=notificationService.getPendingNotifications();
-        Map<String,Object> response=new HashMap<>();
-        response.put("count",pendingList.size());
-        response.put("status","Pending");
-        response.put("notifications",pendingList);
-        return ResponseEntity.ok(response);
-    }
-
+    // POST /api/bulk - schedule multiple notifications at once
     @PostMapping("/bulk")
-    public List<Notification> addBulkNotifications(@RequestBody List<Notification> notifications){
-//        return notifications.stream().map(notification -> notificationService.scheduleNotification(notification)).collect(Collectors.toList());
-        return notifications.stream().map(notificationService::scheduleNotification).collect(Collectors.toList()); // simple way to write the above line
+    public ResponseEntity<ApiResponse<List<NotificationResponse>>> addBulkNotifications(
+            @Valid @RequestBody List<NotificationRequest> requests) {
+        List<NotificationResponse> saved = requests.stream()
+                .map(this::toEntity)
+                .map(notificationService::scheduleNotification)
+                .map(NotificationResponse::from)
+                .toList();
+        log.info("Scheduled {} notifications via bulk request", saved.size());
+        return ResponseEntity.ok(ApiResponse.of(saved.size() + " notifications scheduled successfully", saved));
+    }
+
+    // GET /api/due - notifications that are PENDING and past their scheduled time
+    @GetMapping("/due")
+    public ResponseEntity<NotificationListResponse> getDueNotifications() {
+        List<NotificationResponse> due = notificationService.getDueNotifications().stream()
+                .map(NotificationResponse::from)
+                .toList();
+        return ResponseEntity.ok(new NotificationListResponse(due));
+    }
+
+    // GET /api/pending - all PENDING notifications, regardless of scheduled time
+    @GetMapping("/pending")
+    public ResponseEntity<NotificationListResponse> getPendingNotifications() {
+        List<NotificationResponse> pending = notificationService.getPendingNotifications().stream()
+                .map(NotificationResponse::from)
+                .toList();
+        return ResponseEntity.ok(new NotificationListResponse(pending));
+    }
+
+    private Notification toEntity(NotificationRequest request) {
+        Notification notification = new Notification();
+        notification.setRecipient(request.getRecipient());
+        notification.setChannel(request.getChannel());
+        notification.setMessage(request.getMessage());
+        notification.setScheduledAt(request.getScheduledAt());
+        return notification;
     }
 }

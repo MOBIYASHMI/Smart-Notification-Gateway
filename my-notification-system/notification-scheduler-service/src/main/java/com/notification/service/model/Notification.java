@@ -18,12 +18,9 @@ public class Notification {
 
     private Instant scheduledAt;    // When to send
     private Instant createdAt = Instant.now();   // Gives a default creation time when the object is first created
-//    private Instant sentAt;
 
     @Enumerated(EnumType.STRING)
     private Status status;
-
-//    private int attempts = 0;   // for retry tracking
 
     // Getters or Setters
 
@@ -75,14 +72,6 @@ public class Notification {
         this.createdAt = createdAt;
     }
 
-//    public Instant getSentAt() {
-//        return sentAt;
-//    }
-//
-//    public void setSentAt(Instant sentAt) {
-//        this.sentAt = sentAt;
-//    }
-
     public Status getStatus() {
         return status;
     }
@@ -90,13 +79,5 @@ public class Notification {
     public void setStatus(Status status) {
         this.status = status;
     }
-
-//    public int getAttempts() {
-//        return attempts;
-//    }
-//
-//    public void setAttempts(int attempts) {
-//        this.attempts = attempts;
-//    }
 
 }

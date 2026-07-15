@@ -25,7 +25,7 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      # 🔥 FIX for one-broker cluster
+      # Single-broker cluster: replication factor must be 1
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
@@ -43,11 +43,63 @@ services:
     ports:
       - "8085:8080"
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     environment:
       KAFKA_CLUSTERS_0_NAME: notific-cluster
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
       KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    networks:
+      - notifynet
+
+  notification-discovery:
+    build: ./notification-discovery
+    container_name: notification-discovery
+    restart: unless-stopped
+    ports:
+      - "8761:8761"
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8761/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - notifynet
+
+  scheduler-db:
+    image: mysql:8.4
+    container_name: scheduler-db
+    environment:
+      MYSQL_DATABASE: scheduler_db
+      MYSQL_USER: scheduler
+      MYSQL_PASSWORD: scheduler
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - scheduler-db-data:/var/lib/mysql
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - notifynet
+
+  sender-db:
+    image: mysql:8.4
+    container_name: sender-db
+    environment:
+      MYSQL_DATABASE: sender_db
+      MYSQL_USER: sender
+      MYSQL_PASSWORD: sender
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - sender-db-data:/var/lib/mysql
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     networks:
       - notifynet
 
@@ -57,11 +109,26 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    restart: always
+      notification-discovery:
+        condition: service_healthy
+      scheduler-db:
+        condition: service_healthy
+    restart: unless-stopped
     environment:
+      SPRING_PROFILES_ACTIVE: docker
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      EUREKA_URI: http://notification-discovery:8761/eureka/
+      SPRING_DATASOURCE_URL: jdbc:mysql://scheduler-db:3306/scheduler_db
+      SPRING_DATASOURCE_USERNAME: scheduler
+      SPRING_DATASOURCE_PASSWORD: scheduler
     ports:
       - "8080:8080"
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     networks:
       - notifynet
 
@@ -71,23 +138,56 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    restart: always
+      notification-discovery:
+        condition: service_healthy
+      sender-db:
+        condition: service_healthy
+    restart: unless-stopped
     environment:
+      SPRING_PROFILES_ACTIVE: docker
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      EUREKA_URI: http://notification-discovery:8761/eureka/
+      SPRING_DATASOURCE_URL: jdbc:mysql://sender-db:3306/sender_db
+      SPRING_DATASOURCE_USERNAME: sender
+      SPRING_DATASOURCE_PASSWORD: sender
     ports:
       - "8081:8081"
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8081/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     networks:
       - notifynet
 
   gateway:
     build: ./notification-gateway
+    container_name: gateway
+    depends_on:
+      notification-discovery:
+        condition: service_healthy
+      scheduler-service:
+        condition: service_healthy
+      sender-service:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      EUREKA_URI: http://notification-discovery:8761/eureka/
     ports:
       - "9000:9000"
-    depends_on:
-      - scheduler-service
-      - sender-service
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/actuator/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
     networks:
       - notifynet
 
 networks:
   notifynet:
+
+volumes:
+  scheduler-db-data:
+  sender-db-data:
